@@ -1,0 +1,352 @@
+version: '3.8'
+
+services:
+
+  # ════════════════════════════════════════════════════════════════
+  # SERVICE DISCOVERY — Consul  (replaces Eureka from Java stack)
+  #   UI  → http://localhost:8500/ui
+  #   API → http://localhost:8500/v1
+  # ════════════════════════════════════════════════════════════════
+  consul:
+    image: hashicorp/consul:1.17
+    container_name: fbms-consul
+    command: >
+      consul agent -server -bootstrap-expect=1
+        -ui -client=0.0.0.0
+        -bind=0.0.0.0
+        -data-dir=/consul/data
+        -config-dir=/consul/config
+    ports:
+      - "8500:8500"   # HTTP API + UI
+      - "8600:8600/udp"   # DNS
+    volumes:
+      - fbms_consul_data:/consul/data
+      - ./consul/config:/consul/config:ro
+    networks:
+      - fbms-network
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ════════════════════════════════════════════════════════════════
+  # METRICS COLLECTION — Prometheus
+  #   UI → http://localhost:9090
+  # ════════════════════════════════════════════════════════════════
+  prometheus:
+    image: prom/prometheus:v2.49.1
+    container_name: fbms-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.console.libraries=/usr/share/prometheus/console_libraries"
+      - "--web.console.templates=/usr/share/prometheus/consoles"
+      - "--web.enable-lifecycle"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - fbms_prometheus_data:/prometheus
+    networks:
+      - fbms-network
+    depends_on:
+      - consul
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ════════════════════════════════════════════════════════════════
+  # MONITORING DASHBOARD — Grafana
+  #   UI       → http://localhost:3000
+  #   Login    → admin / admin
+  # ════════════════════════════════════════════════════════════════
+  grafana:
+    image: grafana/grafana:10.3.1
+    container_name: fbms-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - fbms_grafana_data:/var/lib/grafana
+    networks:
+      - fbms-network
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ════════════════════════════════════════════════════════════════
+  # DATABASES — one per service (Database-per-Service pattern)
+  # ════════════════════════════════════════════════════════════════
+  postgres-auth:
+    image: postgres:16-alpine
+    container_name: fbms-postgres-auth
+    environment:
+      POSTGRES_DB: auth_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5441:5432"
+    volumes:
+      - fbms_auth_data:/var/lib/postgresql/data
+    networks:
+      - fbms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-flight:
+    image: postgres:16-alpine
+    container_name: fbms-postgres-flight
+    environment:
+      POSTGRES_DB: flight_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5442:5432"
+    volumes:
+      - fbms_flight_data:/var/lib/postgresql/data
+    networks:
+      - fbms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-booking:
+    image: postgres:16-alpine
+    container_name: fbms-postgres-booking
+    environment:
+      POSTGRES_DB: booking_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5443:5432"
+    volumes:
+      - fbms_booking_data:/var/lib/postgresql/data
+    networks:
+      - fbms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-payment:
+    image: postgres:16-alpine
+    container_name: fbms-postgres-payment
+    environment:
+      POSTGRES_DB: payment_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5444:5432"
+    volumes:
+      - fbms_payment_data:/var/lib/postgresql/data
+    networks:
+      - fbms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-notification:
+    image: postgres:16-alpine
+    container_name: fbms-postgres-notification
+    environment:
+      POSTGRES_DB: notification_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5445:5432"
+    volumes:
+      - fbms_notification_data:/var/lib/postgresql/data
+    networks:
+      - fbms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ════════════════════════════════════════════════════════════════
+  # MICROSERVICES
+  # ════════════════════════════════════════════════════════════════
+  api-gateway:
+    build: ./api-gateway
+    container_name: fbms-api-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - SERVICE_NAME=api-gateway
+      - SERVICE_PORT=8000
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - JWT_SECRET=flight-booking-secret-key-256-bits-long-for-security-2024
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - FLIGHT_SERVICE_URL=http://flight-service:8002
+      - SEARCH_SERVICE_URL=http://search-service:8003
+      - BOOKING_SERVICE_URL=http://booking-service:8004
+      - PAYMENT_SERVICE_URL=http://payment-service:8005
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8006
+    depends_on:
+      consul:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+    networks:
+      - fbms-network
+
+  auth-service:
+    build: ./auth-service
+    container_name: fbms-auth-service
+    ports:
+      - "8001:8001"
+    environment:
+      - SERVICE_NAME=auth-service
+      - SERVICE_PORT=8001
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres-auth:5432/auth_db
+      - JWT_SECRET=flight-booking-secret-key-256-bits-long-for-security-2024
+      - JWT_ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=1440
+    depends_on:
+      postgres-auth:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+    networks:
+      - fbms-network
+
+  flight-service:
+    build: ./flight-service
+    container_name: fbms-flight-service
+    ports:
+      - "8002:8002"
+    environment:
+      - SERVICE_NAME=flight-service
+      - SERVICE_PORT=8002
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres-flight:5432/flight_db
+    depends_on:
+      postgres-flight:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+    networks:
+      - fbms-network
+
+  search-service:
+    build: ./search-service
+    container_name: fbms-search-service
+    ports:
+      - "8003:8003"
+    environment:
+      - SERVICE_NAME=search-service
+      - SERVICE_PORT=8003
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - FLIGHT_SERVICE_URL=http://flight-service:8002
+    depends_on:
+      consul:
+        condition: service_healthy
+    networks:
+      - fbms-network
+
+  booking-service:
+    build: ./booking-service
+    container_name: fbms-booking-service
+    ports:
+      - "8004:8004"
+    environment:
+      - SERVICE_NAME=booking-service
+      - SERVICE_PORT=8004
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres-booking:5432/booking_db
+      - FLIGHT_SERVICE_URL=http://flight-service:8002
+      - PAYMENT_SERVICE_URL=http://payment-service:8005
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8006
+    depends_on:
+      postgres-booking:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+    networks:
+      - fbms-network
+
+  payment-service:
+    build: ./payment-service
+    container_name: fbms-payment-service
+    ports:
+      - "8005:8005"
+    environment:
+      - SERVICE_NAME=payment-service
+      - SERVICE_PORT=8005
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres-payment:5432/payment_db
+      - BOOKING_SERVICE_URL=http://booking-service:8004
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8006
+    depends_on:
+      postgres-payment:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+    networks:
+      - fbms-network
+
+  notification-service:
+    build: ./notification-service
+    container_name: fbms-notification-service
+    ports:
+      - "8006:8006"
+    environment:
+      - SERVICE_NAME=notification-service
+      - SERVICE_PORT=8006
+      - CONSUL_HOST=consul
+      - CONSUL_PORT=8500
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres-notification:5432/notification_db
+      - SMTP_HOST=smtp.gmail.com
+      - SMTP_PORT=587
+      - SMTP_USER=noreply@flightbooking.com
+      - SMTP_PASSWORD=smtp_password
+    depends_on:
+      postgres-notification:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+    networks:
+      - fbms-network
+
+volumes:
+  fbms_consul_data:
+  fbms_prometheus_data:
+  fbms_grafana_data:
+  fbms_auth_data:
+  fbms_flight_data:
+  fbms_booking_data:
+  fbms_payment_data:
+  fbms_notification_data:
+
+networks:
+  fbms-network:
+    driver: bridge
